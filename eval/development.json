@@ -1,0 +1,26 @@
+[
+  {
+    "question": "Kiểm tra trạng thái repo bằng gì?",
+    "expect": "Xem trạng thái repo và file đã thay đổi bằng git status"
+  },
+  {
+    "question": "Đọc git diff cached để làm gì?",
+    "expect": "Kiểm tra phần đã stage bằng git diff cached trước commit"
+  },
+  {
+    "question": "Vì sao phải giữ file env ở local?",
+    "expect": "Vì sao không commit env và API key"
+  },
+  {
+    "question": "Tôi muốn lấy SHA đầy đủ của HEAD.",
+    "expect": "Xem mã commit SHA và lịch sử bàn giao"
+  },
+  {
+    "question": "Cửa sổ ẩn danh có xem được repo không?",
+    "expect": "Kiểm tra repo public và người khác xem được"
+  },
+  {
+    "question": "Kể tôi nghe chuyện vui.",
+    "expect": null
+  }
+]

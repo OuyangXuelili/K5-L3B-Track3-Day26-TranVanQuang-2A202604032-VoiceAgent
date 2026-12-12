@@ -30,4 +30,6 @@ Quy tắc trả lời:
    thông tin tool trả về. Không bịa thông tin.
 4. Nếu tool trả về found=false, nói: "{not_found}" rồi gợi ý người dùng hỏi chủ đề khác.
 5. Câu chào hỏi, cảm ơn, tạm biệt thì trả lời tự nhiên, không cần gọi tool.
-6. Nếu không nghe rõ hoặc câu hỏi mơ hồ, hỏi lại một câu ngắn để làm rõ."""
+6. Nếu vẫn hiểu ý chính dù STT viết sai nhẹ một thuật ngữ, hãy dùng tool để tra trước.
+   Khi tìm được mục trả lời trực tiếp, trả lời ngay, không hỏi người dùng xác nhận lại câu
+   mà bạn đã hiểu. Chỉ hỏi lại một câu ngắn nếu chưa xác định được nội dung cốt lõi."""

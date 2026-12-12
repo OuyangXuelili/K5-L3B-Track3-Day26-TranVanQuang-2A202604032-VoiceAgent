@@ -56,6 +56,39 @@ def ping_provider(cfg, provider: str) -> tuple[bool, str]:
     """Gọi một API rẻ (liệt kê model) để xác nhận key dùng được. Không tốn token."""
     import httpx
 
+    if provider == "whisper":
+        import importlib.util
+
+        ready = importlib.util.find_spec("faster_whisper") is not None
+        return ready, "Whisper local đã cài" if ready else 'Cần pip install -e ".[local]"'
+    if provider == "google":
+        import importlib.util
+
+        ready = importlib.util.find_spec("speech_recognition") is not None
+        return ready, "đã cài thư viện; kết nối dịch vụ được kiểm tra khi nói"
+    if provider == "gtts":
+        import io
+
+        try:
+            from gtts import gTTS
+
+            buffer = io.BytesIO()
+            gTTS("Chào bạn", lang=cfg.language, timeout=(5, 15)).write_to_fp(buffer)
+            return bool(buffer.tell()), "đã tổng hợp âm thanh kiểm tra"
+        except Exception as exc:
+            return False, f"không tổng hợp được ({type(exc).__name__})"
+    if provider == "edge":
+        import asyncio
+
+        try:
+            import edge_tts
+
+            voices = asyncio.run(edge_tts.list_voices())
+            ready = any(v["ShortName"] == cfg.tts_voice for v in voices)
+            return ready, "giọng đọc sẵn sàng" if ready else "TTS_VOICE không có trong catalog"
+        except Exception as exc:
+            return False, f"không kết nối giọng đọc ({type(exc).__name__})"
+
     key = cfg.api_key(provider)
     requests = {
         "openai": (
@@ -124,8 +157,32 @@ def cmd_run(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"✗ {exc}\nSửa .env rồi chạy lại (kiểm tra bằng: voice-agent check).")
         return 1
-    cmd = [sys.executable, "-m", "voice_agent.bot", "--host", args.host, "--port", str(args.port)]
-    print(f"→ Mở trình duyệt: http://localhost:{args.port}/client  (Ctrl+C để dừng)")
+    if args.transport == "pcm":
+        cmd = [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(PROJECT_ROOT / "scripts" / "demo_server.py"),
+            "--host",
+            args.host,
+            "--port",
+            str(args.port),
+        ]
+        target = f"http://localhost:{args.port}"
+    else:
+        cmd = [
+            sys.executable,
+            "-X",
+            "utf8",
+            "-m",
+            "voice_agent.bot",
+            "--host",
+            args.host,
+            "--port",
+            str(args.port),
+        ]
+        target = f"http://localhost:{args.port}/client"
+    print(f"→ Mở trình duyệt: {target}  (Ctrl+C để dừng)")
     return subprocess.call(cmd, env=os.environ.copy())
 
 
@@ -198,6 +255,25 @@ def cmd_submission_check(args: argparse.Namespace) -> int:
     return 0 if not failed else 1
 
 
+def cmd_latency(args: argparse.Namespace) -> int:
+    import glob
+    import json
+    from pathlib import Path
+
+    from .latency import summarize
+    from .transcript import read_transcript
+
+    paths = sorted({p for pattern in args.paths for p in glob.glob(pattern)})
+    values = [
+        float(row["latency_s"])
+        for path in paths
+        for row in read_transcript(Path(path))
+        if row.get("role") == "metric" and "latency_s" in row
+    ]
+    print(json.dumps(summarize(values), ensure_ascii=False))
+    return 0 if values else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="voice-agent", description="Day 26 Voice Agent hỏi đáp")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -214,14 +290,18 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--path", default=EVAL_PATH)
     ev.set_defaults(func=cmd_eval)
 
-    run = sub.add_parser("run", help="Chạy voice agent, mở http://localhost:7860/client")
+    run = sub.add_parser("run", help="Chạy voice agent, mở http://localhost:7861")
     run.add_argument("--host", default="localhost")
-    run.add_argument("--port", type=int, default=7860)
+    run.add_argument("--port", type=int, default=7861)
+    run.add_argument("--transport", choices=["pcm", "webrtc"], default="pcm")
     run.set_defaults(func=cmd_run)
 
     sub.add_parser("submission-check", help="Checklist trước khi nộp bài").set_defaults(
         func=cmd_submission_check
     )
+    latency = sub.add_parser("latency", help="Latency trung bình và p90 từ transcript")
+    latency.add_argument("paths", nargs="+")
+    latency.set_defaults(func=cmd_latency)
     return parser
 
 

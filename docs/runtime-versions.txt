@@ -1,0 +1,16 @@
+Python 3.13.14
+pipecat-ai==1.18.0
+pipecat-ai-prebuilt==1.6.0
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+av==16.1.0
+aiortc==1.17.2
+openai==3.68.0
+numpy==2.5.5
+onnxruntime==1.32.0
+edge-tts==7.4.2
+gTTS==2.5.4
+huggingface-hub==1.0.1
+pytest==8.4.2
+ruff==0.17.7
+SpeechRecognition==3.18.0

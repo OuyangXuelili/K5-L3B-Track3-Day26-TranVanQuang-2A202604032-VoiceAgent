@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><title>Bạn đồng hành Git</title>
+<style>
+body{margin:24px;background:#eef2f6;color:#12283c;font:16px 'Segoe UI',sans-serif}
+main{max-width:1120px;margin:auto}canvas{width:100%;border-radius:16px;background:white}
+button{padding:12px 20px;margin:10px 10px 10px 0;border:0;border-radius:8px;background:#12655f;color:white;font:inherit;cursor:pointer}
+button:disabled{opacity:.5}p{line-height:1.5}#status{font-weight:600}
+</style><main>
+<h1>Bạn đồng hành Git</h1>
+<p>Trần Văn Quang · 2A202604032 · L3B · Day 26 Voice Agent</p>
+<button id="connect">Kết nối kiểm thử</button><button id="demo" disabled>Ghi demo 3 tình huống</button>
+<button id="mic" disabled>Dùng micro thật</button><button id="stop" disabled>Ngắt kết nối</button>
+<p id="status">Chưa kết nối. Demo dùng giọng đọc tổng hợp làm âm thanh đầu vào.</p>
+<canvas id="panel" width="1280" height="720"></canvas>
+<p>Luồng thật: WebSocket PCM → Google STT → LLM + tài liệu Git → Google TTS → WebSocket PCM.
+Demo tự động phát âm thanh mẫu vào pipeline tại máy chủ; micro thật truyền PCM từ trình duyệt. Video ghi bảng và âm thanh của phiên chạy.</p>
+</main><script>
+const $=id=>document.getElementById(id), canvas=$('panel'),ctx=canvas.getContext('2d');
+let dc,audioCtx,input,mix,recorder,micStream,connected=false,botSpeaking=false,processor;
+let scheduled=[],nextAudio=0,syntheticSending=false;let testInputEnded=null;
+let state='Sẵn sàng',scenario='KIỂM THỬ GIỌNG NÓI',stt='',question='',segments=new Map(),history=[],events=[];
+let started=0,recording=false,lastStop=0,lastStart=0;
+const clips=new Map();
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(test,timeout=90000){const end=Date.now()+timeout;while(!test()){if(Date.now()>end)throw Error('Hết thời gian chờ phản hồi');await wait(100);}}
+function log(text){events.push({at:Date.now(),text});history.push(text);history=history.slice(-5);}
+function wrap(text,x,y,width,max=4,size=25){ctx.font=`${size}px Segoe UI`;let line='',lines=0;for(const w of text.split(/\s+/)){if(ctx.measureText(line+w).width>width&&line){ctx.fillText(line,x,y);y+=size*1.5;line='';if(++lines>=max)return y;}line+=w+' ';}ctx.fillText(line,x,y);return y+size*1.5;}
+function draw(){
+ ctx.fillStyle='#f8fafc';ctx.fillRect(0,0,1280,720);ctx.fillStyle='#123d4b';ctx.fillRect(0,0,1280,125);
+ ctx.fillStyle='#fff';ctx.font='bold 32px Segoe UI';ctx.fillText('BẠN ĐỒNG HÀNH GIT',40,52);
+ ctx.font='22px Segoe UI';ctx.fillText('Trần Văn Quang · 2A202604032 · L3B',40,92);
+ ctx.textAlign='right';ctx.fillStyle=recording?'#fba49f':'#a6e3d9';ctx.fillText(recording?'● REC '+Math.floor((Date.now()-started)/1000)+'s':'WebSocket PCM · '+(connected?'đã kết nối':'chưa kết nối'),1240,52);ctx.textAlign='left';
+ ctx.fillStyle='#12655f';ctx.font='bold 22px Segoe UI';ctx.fillText(scenario,40,168);
+ ctx.fillStyle='#41586b';ctx.font='21px Segoe UI';ctx.fillText(state,40,205);
+ ctx.fillStyle='#12283c';wrap('Câu hỏi: '+(question||'Chờ câu hỏi'),40,250,1190,2,25);
+ ctx.fillStyle='#64748b';wrap('STT: '+(stt||'…'),40,325,1190,2,21);
+ ctx.fillStyle='#123d4b';wrap('Bot: '+([...segments.values()].join(' ')||'…'),40,405,1190,4,26);
+ ctx.fillStyle='#475569';ctx.font='18px Segoe UI';history.slice(-4).forEach((s,i)=>ctx.fillText(s.slice(0,135),40,590+i*24));
+ ctx.fillStyle='#12655f';ctx.font='18px Segoe UI';ctx.fillText('Âm thanh đầu vào tổng hợp · Phản hồi, STT và sự kiện lấy trực tiếp từ phiên chạy',40,700);
+ setTimeout(()=>requestAnimationFrame(draw),80);
+}draw();
+function handle(event){
+ const t=event.type,d=event.data||{};if(t==='test-input-ended'&&testInputEnded){testInputEnded();testInputEnded=null;}if(t==='bot-interrupted'){scheduled.forEach(x=>{try{x.stop();}catch{}});scheduled=[];nextAudio=audioCtx.currentTime;}events.push({at:Date.now(),...event});
+ if(t==='bot-ready'){state='Agent đã sẵn sàng';connected=true;$('status').textContent='Đã kết nối, đang chờ lời chào kết thúc.';}
+ if(t==='bot-started-speaking'){botSpeaking=true;lastStart=Date.now();state='Bot đang phát âm thanh';log('Bot bắt đầu nói');}
+ if(t==='bot-stopped-speaking'){botSpeaking=false;lastStop=Date.now();state='Đang nghe';log('Bot dừng nói');}
+ if(t==='user-started-speaking'){if(botSpeaking)log('Người dùng chen lời khi bot đang nói');state='Đang nhận giọng nói';}
+ if(t==='user-transcription'||t==='stt-raw-transcription'||t==='user-input'){if(d.text)stt=d.text;}
+ if(t==='bot-output'&&d.text&&(d.spoken_status!=='completed'||segments.has(d.segment_id))){segments.set(d.segment_id??segments.size,d.text);}
+ if(t==='error'||t==='error-response'){log('Lỗi: '+JSON.stringify(d).slice(0,100));}
+}
+$('connect').onclick=async()=>{try{
+ $('connect').disabled=true;state='Đang kết nối';audioCtx=new AudioContext();await audioCtx.resume();
+ input=audioCtx.createMediaStreamDestination();mix=audioCtx.createMediaStreamDestination();
+ const oscillator=audioCtx.createOscillator(),gain=audioCtx.createGain();gain.gain.value=0;oscillator.connect(gain).connect(input);oscillator.start();
+ dc=new WebSocket('ws://'+location.host+'/ws');dc.binaryType='arraybuffer';
+ processor=audioCtx.createScriptProcessor(4096,1,1);
+ const source=audioCtx.createMediaStreamSource(input.stream);source.connect(processor);
+ const muted=audioCtx.createGain();muted.gain.value=0;processor.connect(muted).connect(audioCtx.destination);
+ processor.onaudioprocess=e=>{if(dc.readyState!==WebSocket.OPEN||syntheticSending||!micStream)return;const raw=e.inputBuffer.getChannelData(0),ratio=audioCtx.sampleRate/16000;const pcm=new Int16Array(Math.floor(raw.length/ratio));for(let i=0;i<pcm.length;i++)pcm[i]=Math.max(-32768,Math.min(32767,Math.round(raw[Math.floor(i*ratio)]*32767)));dc.send(pcm.buffer);};
+ dc.onopen=()=>dc.send(JSON.stringify({id:'demo',label:'rtvi-ai',type:'client-ready',data:{version:'2.4.0'}}));
+ dc.onmessage=e=>{if(typeof e.data==='string'){try{handle(JSON.parse(e.data));}catch{}return;}
+ const pcm=new Int16Array(e.data),buffer=audioCtx.createBuffer(1,pcm.length,24000),channel=buffer.getChannelData(0);for(let i=0;i<pcm.length;i++)channel[i]=pcm[i]/32768;
+ const output=audioCtx.createBufferSource();output.buffer=buffer;output.connect(audioCtx.destination);output.connect(mix);nextAudio=Math.max(nextAudio,audioCtx.currentTime+0.05);output.start(nextAudio);nextAudio+=buffer.duration;scheduled.push(output);output.onended=()=>scheduled=scheduled.filter(x=>x!==output);
+ };
+ await until(()=>connected);await until(()=>lastStop>0);await wait(1000);
+ $('demo').disabled=false;$('mic').disabled=false;$('stop').disabled=false;$('status').textContent='Sẵn sàng ghi demo hoặc dùng micro thật.';
+ }catch(e){state='Lỗi kết nối: '+e.message;$('status').textContent=state;$('connect').disabled=false;}};
+async function clip(text){if(!clips.has(text)){const r=await fetch('/speech?text='+encodeURIComponent(text));if(!r.ok)throw Error('Không tạo được âm thanh câu hỏi');const bytes=await r.arrayBuffer();clips.set(text,{buffer:await audioCtx.decodeAudioData(bytes.slice(0)),pcm:new Int16Array(bytes,44)});}return clips.get(text);}
+async function speak(text){question=text;stt='';segments.clear();const audio=await clip(text);const source=audioCtx.createBufferSource();source.buffer=audio.buffer;source.connect(audioCtx.destination);source.connect(mix);log('Phát âm thanh tổng hợp vào pipeline');syntheticSending=true;source.start();try{await new Promise(resolve=>{testInputEnded=resolve;dc.send(JSON.stringify({type:'test-audio',text}));});}finally{syntheticSending=false;}}
+async function ask(text){const previous=lastStop;await speak(text);await until(()=>lastStop>previous);await wait(1200);}
+$('demo').onclick=async()=>{try{
+ $('demo').disabled=true;$('mic').disabled=true;
+ state='Đang chuẩn bị âm thanh đầu vào';
+ for(const q of ['Muốn biết file nào đã sửa thì xem ở đâu?','Giá vàng hôm nay là bao nhiêu?'])await clip(q);
+ const stream=canvas.captureStream(12);stream.addTrack(mix.stream.getAudioTracks()[0]);
+ const chunks=[];recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:1500000});
+ recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+ const saved=new Promise((resolve,reject)=>{recorder.onstop=async()=>{try{const blob=new Blob(chunks,{type:'video/webm'});const r=await fetch('/recording',{method:'POST',body:blob});if(!r.ok)throw Error('Lưu video thất bại');resolve(await r.json());}catch(e){reject(e);}};});
+ recorder.start(1000);started=Date.now();recording=true;history=[];
+ scenario='1 / TRẢ LỜI THEO TÀI LIỆU';await ask('Muốn biết file nào đã sửa thì xem ở đâu?');
+ scenario='2 / NGẮT LỜI BOT';await speak('Muốn biết file nào đã sửa thì xem ở đâu?');await until(()=>botSpeaking);await wait(900);
+ scenario='3 / TỪ CHỐI NGOÀI PHẠM VI';const replacement=Date.now();await speak('Giá vàng hôm nay là bao nhiêu?');
+ await until(()=>lastStart>replacement);await until(()=>lastStop>lastStart&&!botSpeaking);await wait(1500);
+ if(Date.now()-started<62000)await wait(62000-(Date.now()-started));
+ scenario='KẾT THÚC PHIÊN DEMO';state='Đã ghi phiên chạy thực tế';await wait(2500);recorder.stop();recording=false;
+ const result=await saved;await fetch('/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recording_started:started,recording_stopped:Date.now(),events})});$('status').textContent='Đã lưu '+result.saved+' ('+result.bytes+' bytes)';
+ }catch(e){state='Lỗi demo: '+e.message;$('status').textContent=state;if(recorder?.state==='recording'){recorder.stop();recording=false;}}finally{$('demo').disabled=false;$('mic').disabled=false;}};
+$('mic').onclick=async()=>{try{micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});audioCtx.createMediaStreamSource(micStream).connect(input);$('status').textContent='Micro đang bật. Hãy hỏi một câu về Git.';}catch(e){$('status').textContent='Chưa bật được micro: '+e.message;}};
+$('stop').onclick=()=>{micStream?.getTracks().forEach(t=>t.stop());dc?.close();processor?.disconnect();connected=false;state='Đã ngắt kết nối';$('connect').disabled=false;$('demo').disabled=true;$('mic').disabled=true;};
+</script></html>

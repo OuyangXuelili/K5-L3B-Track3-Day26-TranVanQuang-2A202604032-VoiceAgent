@@ -38,6 +38,7 @@ ANSWER_WEIGHT = 0.6
 class Entry:
     question: str
     answer: str
+    aliases: str = ""
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ def parse_markdown(text: str) -> list[Entry]:
     entries: list[Entry] = []
     question: str | None = None
     body: list[str] = []
+    aliases: list[str] = []
 
     def flush() -> None:
         if question is None:
@@ -83,17 +85,20 @@ def parse_markdown(text: str) -> list[Entry]:
         answer = "\n".join(body).strip()
         if not answer:
             raise KnowledgeBaseError(f"Câu hỏi không có câu trả lời: {question!r}")
-        entries.append(Entry(question=question, answer=answer))
+        entries.append(Entry(question=question, answer=answer, aliases=" ".join(aliases)))
 
     for line in text.splitlines():
         if line.startswith("## "):
             flush()
             question = line[3:].strip()
             body = []
+            aliases = []
             if not question:
                 raise KnowledgeBaseError("Có heading '## ' rỗng")
         elif line.startswith("# ") or question is None:
             continue
+        elif line.startswith("> Từ khóa:"):
+            aliases.append(line.removeprefix("> Từ khóa:").strip())
         else:
             body.append(line)
     flush()
@@ -105,7 +110,7 @@ class KnowledgeBase:
         if not entries:
             raise KnowledgeBaseError("Knowledge base rỗng: cần ít nhất một mục '## Câu hỏi'")
         self.entries = entries
-        self._index = [(e, ngrams(e.question), ngrams(e.answer)) for e in entries]
+        self._index = [(e, ngrams(e.question + " " + e.aliases), ngrams(e.answer)) for e in entries]
         # IDF: n-gram xuất hiện ở ít mục thì quan trọng hơn. N-gram không có trong tài liệu
         # nhận trọng số cao nhất, nên câu hỏi ngoài phạm vi sẽ có điểm thấp.
         df: dict[str, int] = {}

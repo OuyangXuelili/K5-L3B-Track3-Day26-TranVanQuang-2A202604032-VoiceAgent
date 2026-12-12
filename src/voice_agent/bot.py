@@ -10,6 +10,7 @@ Mở:    http://localhost:7860/client
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 
@@ -27,10 +28,13 @@ from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.turns.user_mute.always_user_mute_strategy import AlwaysUserMuteStrategy
+from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from .config import AgentConfig, load_config
 from .knowledge import KnowledgeBase
+from .latency import LatencyObserver
 from .prompts import build_system_prompt
 from .services import build_llm, build_stt, build_tts, build_vad
 from .tools import SEARCH_KNOWLEDGE, knowledge_tool_schema, make_knowledge_handler
@@ -40,10 +44,28 @@ from .transcript import TranscriptLogger
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: AgentConfig):
     session_id = uuid.uuid4().hex[:8]
     transcript = TranscriptLogger(session_id)
+    transcript.write(
+        "config",
+        "Cấu hình phiên chạy",
+        stt_model=cfg.model_for("stt"),
+        stt_initial_prompt=cfg.stt_initial_prompt,
+        llm_model=cfg.model_for("llm"),
+        stt_no_speech_prob=cfg.stt_no_speech_prob,
+        stt_beam_size=cfg.stt_beam_size,
+        tts_voice=cfg.tts_voice,
+        tts_speed=cfg.tts_speed,
+        vad_stop_secs=cfg.vad_stop_secs,
+        kb_min_score=cfg.kb_min_score,
+        persona=cfg.persona,
+        max_tokens=cfg.llm_max_tokens,
+    )
     kb = KnowledgeBase.from_file(cfg.knowledge_path)
     logger.info("Session {} | KB {} mục | {}", session_id, len(kb), cfg.summary())
 
-    stt = build_stt(cfg)
+    # Loading local weights must not block ICE/data-channel handshakes.
+    stt = (
+        await asyncio.to_thread(build_stt, cfg) if cfg.stt_provider == "whisper" else build_stt(cfg)
+    )
     llm = build_llm(cfg, build_system_prompt(cfg))
     tts = build_tts(cfg)
     llm.register_function(SEARCH_KNOWLEDGE, make_knowledge_handler(kb, cfg))
@@ -53,6 +75,15 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
         context,
         user_params=LLMUserAggregatorParams(
             vad_analyzer=build_vad(cfg),
+            audio_idle_timeout=5.0,
+            user_turn_strategies=(
+                UserTurnStrategies(
+                    stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.1)]
+                )
+                if cfg.stt_provider in {"whisper", "google"}
+                else None
+            ),
+            user_turn_stop_timeout=30.0 if cfg.stt_provider in {"whisper", "google"} else 5.0,
             # Không cho chen ngang: tắt mic phía agent trong lúc bot đang nói.
             user_mute_strategies=[] if cfg.allow_interruptions else [AlwaysUserMuteStrategy()],
         ),
@@ -72,6 +103,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
 
     worker = PipelineWorker(
         pipeline,
+        observers=[LatencyObserver(transcript)],
         # enable_metrics: log TTFB/processing time của STT, LLM, TTS -> dùng cho bảng latency.
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
     )
@@ -89,7 +121,6 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, cfg: A
     @worker.rtvi.event_handler("on_client_ready")
     async def on_client_ready(rtvi):
         if cfg.greeting:
-            context.add_message({"role": "assistant", "content": cfg.greeting})
             transcript.write("assistant", cfg.greeting, greeting=True)
             await worker.queue_frames([TTSSpeakFrame(cfg.greeting)])
         else:
@@ -122,6 +153,9 @@ async def bot(runner_args: RunnerArguments):
 
 
 if __name__ == "__main__":
+    from .runtime_logging import configure_runtime_logging
+
+    configure_runtime_logging()
     # Pipecat runner nạp .env với override=True khi import, làm mất biến đặt trên dòng lệnh
     # (vd: KNOWLEDGE_PATH=... voice-agent run). Khôi phục để biến shell luôn được ưu tiên.
     shell_env = dict(os.environ)

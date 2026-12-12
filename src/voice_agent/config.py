@@ -13,8 +13,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 LLM_PROVIDERS = ("openai", "anthropic")
-STT_PROVIDERS = ("openai", "deepgram")
-TTS_PROVIDERS = ("openai", "cartesia")
+STT_PROVIDERS = ("openai", "deepgram", "whisper", "google")
+TTS_PROVIDERS = ("openai", "cartesia", "edge", "gtts")
 
 # Provider -> biến môi trường chứa API key.
 API_KEY_ENV = {
@@ -29,8 +29,12 @@ DEFAULT_MODELS = {
     ("llm", "anthropic"): "",  # để Pipecat chọn mặc định
     ("stt", "openai"): "gpt-4o-transcribe",
     ("stt", "deepgram"): "nova-3",
+    ("stt", "whisper"): "base",
+    ("stt", "google"): "google-web-speech",
     ("tts", "openai"): "gpt-realtime-2.1-mini",
     ("tts", "cartesia"): "",  # để Pipecat chọn mặc định
+    ("tts", "edge"): "edge-neural",
+    ("tts", "gtts"): "google-translate-tts",
 }
 
 PLACEHOLDER_KEYS = {"", "sk-replace_me", "replace_me"}
@@ -59,6 +63,9 @@ class AgentConfig:
 
     stt_provider: str = "openai"
     stt_model: str = ""
+    stt_initial_prompt: str = ""
+    stt_no_speech_prob: float = 0.4
+    stt_beam_size: int = 1
 
     tts_provider: str = "openai"
     tts_model: str = ""
@@ -68,6 +75,7 @@ class AgentConfig:
 
     vad_stop_secs: float = 0.2
     vad_confidence: float = 0.7
+    vad_min_volume: float = 0.6
     allow_interruptions: bool = True
 
     api_keys: Mapping[str, str] = field(default_factory=dict, repr=False)
@@ -94,8 +102,13 @@ class AgentConfig:
         _check_range(errors, "LLM_TEMPERATURE", self.llm_temperature, 0.0, 2.0)
         _check_range(errors, "LLM_MAX_TOKENS", self.llm_max_tokens, 16, 4096)
         _check_range(errors, "TTS_SPEED", self.tts_speed, 0.25, 1.5)
+        if self.tts_provider == "gtts" and self.tts_speed != 1.0:
+            errors.append("TTS_SPEED với gtts phải bằng 1.0 (tốc độ chuẩn)")
         _check_range(errors, "VAD_STOP_SECS", self.vad_stop_secs, 0.1, 3.0)
         _check_range(errors, "VAD_CONFIDENCE", self.vad_confidence, 0.0, 1.0)
+        _check_range(errors, "VAD_MIN_VOLUME", self.vad_min_volume, 0.0, 1.0)
+        _check_range(errors, "STT_NO_SPEECH_PROB", self.stt_no_speech_prob, 0.0, 1.0)
+        _check_range(errors, "STT_BEAM_SIZE", self.stt_beam_size, 1, 10)
         _check_range(errors, "KB_TOP_K", self.kb_top_k, 1, 20)
         _check_range(errors, "KB_MIN_SCORE", self.kb_min_score, 0.0, 1.0)
 
@@ -130,6 +143,7 @@ class AgentConfig:
             **{
                 API_KEY_ENV[p]: mask_secret(self.api_key(p))
                 for p in sorted(self.required_providers())
+                if p in API_KEY_ENV
             },
         }
 
@@ -166,6 +180,11 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         llm_max_tokens=_parse(errors, "LLM_MAX_TOKENS", get("LLM_MAX_TOKENS", "300"), int),
         stt_provider=get("STT_PROVIDER", "openai").lower() or "openai",
         stt_model=get("STT_MODEL"),
+        stt_initial_prompt=get("STT_INITIAL_PROMPT"),
+        stt_no_speech_prob=_parse(
+            errors, "STT_NO_SPEECH_PROB", get("STT_NO_SPEECH_PROB", "0.4"), float
+        ),
+        stt_beam_size=_parse(errors, "STT_BEAM_SIZE", get("STT_BEAM_SIZE", "1"), int),
         tts_provider=get("TTS_PROVIDER", "openai").lower() or "openai",
         tts_model=get("TTS_MODEL"),
         tts_voice=get("TTS_VOICE", "marin"),
@@ -173,6 +192,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         tts_instructions=get("TTS_INSTRUCTIONS"),
         vad_stop_secs=_parse(errors, "VAD_STOP_SECS", get("VAD_STOP_SECS", "0.2"), float),
         vad_confidence=_parse(errors, "VAD_CONFIDENCE", get("VAD_CONFIDENCE", "0.7"), float),
+        vad_min_volume=_parse(errors, "VAD_MIN_VOLUME", get("VAD_MIN_VOLUME", "0.6"), float),
         allow_interruptions=_parse_bool(errors, "ALLOW_INTERRUPTIONS", get("ALLOW_INTERRUPTIONS")),
         api_keys={p: get(name) for p, name in API_KEY_ENV.items()},
     )

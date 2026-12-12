@@ -2,7 +2,8 @@
 
 Muốn thêm provider mới: thêm nhánh trong hàm tương ứng, thêm tên vào
 ``*_PROVIDERS`` trong config.py, thêm API key vào ``API_KEY_ENV`` và viết test.
-Constructor của Pipecat không mở kết nối mạng, nên test được với key giả.
+Các provider mặc định test được với key giả. Whisper local có thể tải trọng số
+khi khởi tạo lần đầu, nên không dựng model thật trong unit test.
 """
 
 from __future__ import annotations
@@ -24,6 +25,10 @@ def _drop_empty(**kwargs: Any) -> dict[str, Any]:
 
 def build_stt(cfg: AgentConfig):
     model = cfg.model_for("stt")
+    if cfg.stt_provider == "google":
+        from .google_stt import GoogleSTTService
+
+        return GoogleSTTService(language=cfg.language)
     if cfg.stt_provider == "openai":
         from pipecat.services.openai.stt import OpenAISTTService
 
@@ -40,6 +45,21 @@ def build_stt(cfg: AgentConfig):
             api_key=cfg.api_key("deepgram"),
             settings=DeepgramSTTService.Settings(
                 **_drop_empty(model=model, language=_language(cfg.language))
+            ),
+        )
+    if cfg.stt_provider == "whisper":
+        from .local_stt import LocalWhisperSTTService
+
+        return LocalWhisperSTTService(
+            beam_size=cfg.stt_beam_size,
+            device="cpu",
+            compute_type="int8",
+            ttfs_p99_latency=20.0,
+            settings=LocalWhisperSTTService.Settings(
+                model=model,
+                language=_language(cfg.language),
+                initial_prompt=cfg.stt_initial_prompt or None,
+                no_speech_prob=cfg.stt_no_speech_prob,
             ),
         )
     raise ValueError(f"STT provider không hỗ trợ: {cfg.stt_provider}")
@@ -71,6 +91,14 @@ def build_llm(cfg: AgentConfig, system_instruction: str):
 
 def build_tts(cfg: AgentConfig):
     model = cfg.model_for("tts")
+    if cfg.tts_provider == "gtts":
+        from .speech import GoogleTTSService
+
+        return GoogleTTSService(language=cfg.language)
+    if cfg.tts_provider == "edge":
+        from .speech import EdgeTTSService
+
+        return EdgeTTSService(voice=cfg.tts_voice, speed=cfg.tts_speed)
     if cfg.tts_provider == "openai":
         from pipecat.services.openai.tts import OpenAIRealtimeTTSService
 
@@ -103,5 +131,9 @@ def build_vad(cfg: AgentConfig):
     from pipecat.audio.vad.vad_analyzer import VADParams
 
     return SileroVADAnalyzer(
-        params=VADParams(confidence=cfg.vad_confidence, stop_secs=cfg.vad_stop_secs)
+        params=VADParams(
+            confidence=cfg.vad_confidence,
+            stop_secs=cfg.vad_stop_secs,
+            min_volume=cfg.vad_min_volume,
+        )
     )
